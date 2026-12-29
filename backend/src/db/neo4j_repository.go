@@ -388,68 +388,68 @@ func (n *Neo4jRepository) VerifyWithEdges(c Chain) ([]*Edge, error) {
 
 		n.log.Infof("verifying edge between %d and %d", from, to)
 
-		resp, err := session.ExecuteRead(ctx, func(tx neo4j.ManagedTransaction) (any, error) {
-			res, err := tx.Run(ctx, `MATCH (src:Actor {id: $src}) MATCH (dest:Actor {id: $dest}) 
-				MATCH p=(src)-[r1:ACTED_IN]-(movie:Movie)-[r2:ACTED_IN]-(dest)
-				return src, r1 as srcEdge, movie, dest, r2 as destEdge limit 1`, map[string]any{
+		edge, err := neo4j.ExecuteRead(ctx, session, func(tx neo4j.ManagedTransaction) (*Edge, error) {
+			res, err := tx.Run(ctx, `MATCH (src:Actor {id: $src})-[r1:ACTED_IN]-(movie:Movie)-[r2:ACTED_IN]-(dest:Actor {id: $dest})
+				RETURN src, r1 AS srcEdge, movie, dest, r2 AS destEdge
+				ORDER BY movie.id, r1.id, r2.id`, map[string]any{
 				"src":  from,
 				"dest": to,
 			})
 			if err != nil {
-				return false, err
+				return nil, err
 			}
-			if res.Next(ctx) {
-				rec := res.Record()
-
-				srcEdge, _, _ := neo4j.GetRecordValue[neo4j.Relationship](rec, "srcEdge")
-				destEdge, _, _ := neo4j.GetRecordValue[neo4j.Relationship](rec, "destEdge")
-				movieNode, _, _ := neo4j.GetRecordValue[neo4j.Node](res.Record(), "movie")
-				srcANode, _, _ := neo4j.GetRecordValue[neo4j.Node](res.Record(), "src")
-				destANode, _, _ := neo4j.GetRecordValue[neo4j.Node](res.Record(), "dest")
-
-				srcActor, err := actorFromNode(srcANode)
-				if err != nil {
-					return false, err
-				}
-				destActor, err := actorFromNode(destANode)
-				if err != nil {
-					return false, err
-				}
-				movie, err := movieFromNode(movieNode)
-				if err != nil {
-					return false, err
-				}
-				srcCredit, err := creditFromRelation(srcEdge)
-				if err != nil {
-					return false, err
-				}
-				destCredit, err := creditFromRelation(destEdge)
-				if err != nil {
-					return false, err
-				}
-				srcCredit.Movie = *movie
-				srcCredit.Actor = *srcActor
-				destCredit.Movie = *movie
-				destCredit.Actor = *destActor
-
-				edges = append(edges, &Edge{
-					Src:  *srcCredit,
-					Dest: *destCredit,
-				})
-				return true, nil
-			}
-			return false, nil
+			return readEdge(ctx, res)
 		})
-
 		if err != nil {
 			return []*Edge{}, err
 		}
-		if !resp.(bool) {
+		if edge == nil {
 			return edges, fmt.Errorf("neighbour %d not found adjacent to %d", to, from)
 		}
+		edges = append(edges, edge)
 	}
 
 	return edges, nil
+}
+
+// Each adjacent pair counts as one step, regardless of how many films they share.
+func readEdge(ctx context.Context, res neo4j.ResultWithContext) (*Edge, error) {
+	var edge *Edge
+	seen := make(map[int]bool)
+	for res.Next(ctx) {
+		record := res.Record()
+		node, _, err := neo4j.GetRecordValue[neo4j.Node](record, "movie")
+		if err != nil {
+			return nil, err
+		}
+		movie, err := movieFromNode(node)
+		if err != nil {
+			return nil, err
+		}
+		// Multiple credits for the same movie can produce several rows.
+		if seen[movie.Id] {
+			continue
+		}
+		seen[movie.Id] = true
+
+		src, err := creditFromRecord(record, "src", *movie)
+		if err != nil {
+			return nil, err
+		}
+		dest, err := creditFromRecord(record, "dest", *movie)
+		if err != nil {
+			return nil, err
+		}
+		if edge == nil {
+			edge = &Edge{Src: src, Dest: dest}
+		} else {
+			edge.Alternatives = append(edge.Alternatives, MovieMatch{Src: src, Dest: dest})
+		}
+	}
+	if err := res.Err(); err != nil {
+		return nil, err
+	}
+	return edge, nil
 }
 
 func (n *Neo4jRepository) GetGraph(length int, nodes ...int) ([]dbtype.Path, error) {
@@ -536,9 +536,26 @@ func movieFromNode(node dbtype.Node) (*Movie, error) {
 	}, nil
 }
 
-func creditFromRelation(rel dbtype.Relationship) (*Credit, error) {
-	return &Credit{
-		Character: rel.GetProperties()["character"].(string),
-		CreditId:  rel.GetProperties()["id"].(string),
-	}, nil
+func creditFromRecord(record *neo4j.Record, side string, movie Movie) (Credit, error) {
+	node, _, err := neo4j.GetRecordValue[neo4j.Node](record, side)
+	if err != nil {
+		return Credit{}, err
+	}
+	actor, err := actorFromNode(node)
+	if err != nil {
+		return Credit{}, err
+	}
+	rel, _, err := neo4j.GetRecordValue[neo4j.Relationship](record, side+"Edge")
+	if err != nil {
+		return Credit{}, err
+	}
+	character, err := neo4j.GetProperty[string](rel, "character")
+	if err != nil {
+		return Credit{}, err
+	}
+	id, err := neo4j.GetProperty[string](rel, "id")
+	if err != nil {
+		return Credit{}, err
+	}
+	return Credit{Actor: *actor, Movie: movie, Character: character, CreditId: id}, nil
 }
