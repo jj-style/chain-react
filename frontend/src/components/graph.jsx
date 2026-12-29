@@ -11,6 +11,7 @@ import circular from "graphology-layout/circular";
 import forceAtlas2 from "graphology-layout-forceatlas2";
 
 import { loadGraph } from "./cypherToGraph";
+import { pathCreditIds } from "./sharedMovies";
 
 const Graph = ({ start, end, chain, data, verification }) => {
   const [graph, setGraph] = useState(null);
@@ -21,9 +22,7 @@ const Graph = ({ start, end, chain, data, verification }) => {
       .catch((err) => console.log("error constructing graph ", err));
   }, [data]);
 
-  const pathEdges = verification?.chain
-    .map((c) => [c?.src?.CreditId, c?.dest?.CreditId])
-    .flat();
+  const pathEdges = pathCreditIds(verification?.chain);
 
   if (graph) {
     // Position nodes on a circle, then run Force Atlas 2 for a while to get proper graph layout:
@@ -59,7 +58,7 @@ const Graph = ({ start, end, chain, data, verification }) => {
           },
           edgeReducer: (_, e) => {
             e.label = e.character;
-            if (pathEdges?.includes(e.id)) {
+            if (pathEdges.has(e.id)) {
               e.color = "green";
               e.size = 1;
             }

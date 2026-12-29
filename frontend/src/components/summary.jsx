@@ -1,7 +1,26 @@
+import { sharedMovies } from "./sharedMovies";
+
 const Summary = ({ data }) => {
   return (
     <ol>
       {data?.chain?.map((edge, idx) => {
+        if (edge.alternatives?.length) {
+          return (
+            <li key={idx}>
+              <TmdbPerson id={edge.src.id} name={edge.src.name} /> and{" "}
+              <TmdbPerson id={edge.dest.id} name={edge.dest.name} /> appeared in
+              <ul>
+                {sharedMovies(edge).map(({ src, dest }) => (
+                  <li key={src.Id}>
+                    <TmdbMovie id={src.Id} name={src.Title} /> as{" "}
+                    <em>{src.Character}</em> and <em>{dest.Character}</em>
+                  </li>
+                ))}
+              </ul>
+            </li>
+          );
+        }
+
         return (
           <li key={idx}>
             <TmdbPerson id={edge.src.id} name={edge.src.name} /> plays{" "}
